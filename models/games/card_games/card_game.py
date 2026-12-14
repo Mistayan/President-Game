@@ -40,9 +40,10 @@ class CardGame(Game):
         """
         self.__logger: Final = logging.getLogger(__class__.__name__)
         super().__init__(nb_players, nb_ai, *players_names, save=save)
-        self.game_rules = CardGameRules(nb_players) if not self.game_rules else self.game_rules
-        if self.game_rules.min_players < nb_players + nb_ai > self.game_rules.max_players:
-            raise ValueError("Invalid Total Number of Players to create PresidentGame.")
+        total_players = nb_players + nb_ai
+        self.game_rules = CardGameRules(total_players)
+        if not (self.game_rules.min_players <= total_players <= self.game_rules.max_players):
+            raise ValueError("Invalid Total Number of Players to create CardGame.")
 
         self.__logger.debug("instantiating CardGame")
         self.players_limit = 12  # Arbitrary Value
@@ -51,6 +52,7 @@ class CardGame(Game):
         self.__logger.debug(self._SUPER_PRIVATE)
         self.skip_inputs = nb_games if nb_games >= 1 else False
         self.next_player_index: int = 0
+        self._last_play_index: int = 0
         self.plays: list[list[Card]]  # For AI training sets
         self.__pile: list[Card] = []  # Cards on top of the pile
         self.deck = Deck(self.game_rules)
@@ -67,6 +69,7 @@ class CardGame(Game):
         self._free_pile()
         self.plays = []
         self.next_player_index = 0
+        self._last_play_index = 0
         self.deck.shuffle()
         self._turn = 0
         self._run = True
@@ -74,7 +77,7 @@ class CardGame(Game):
             player.reset()
         self.required_cards = 0
         self._distribute()
-        [player.sort_hand() for player in self.players]
+        [player.sort_hand(self.game_rules.values) for player in self.players]
         self.show_players()
 
     def _distribute(self):
@@ -112,10 +115,15 @@ class CardGame(Game):
         """ returns a list [True/False if player able to play] for each player in game """
         return [player.is_active for player in self.players]
 
+    def card_power(self, card_or_val) -> int:
+        """Return numeric rank power according to this game's current rules ordering."""
+        val = card_or_val.number if isinstance(card_or_val, Card) else str(card_or_val)
+        return self.game_rules.values.index(val)
+
     @property
     def strongest_card(self):
         """ returns the actual best card in the game (take into considerations values changes)"""
-        return self.game_rules.VALUES[-1]
+        return self.game_rules.values[-1]
 
     @property
     def pile(self) -> list[Card]:
@@ -125,7 +133,7 @@ class CardGame(Game):
     @property
     def best_card_played(self) -> bool:
         """ Returns True if the last card played is the best card"""
-        return self.__pile and self.__pile[-1] == self.game_rules.VALUES[-1]
+        return bool(self.__pile) and self.__pile[-1].number == self.strongest_card
 
     @property
     def everyone_folded(self):
@@ -143,11 +151,13 @@ class CardGame(Game):
         return [p.is_human for p in self.players].count(True)
 
     def __get_next_player(self) -> Generator[Tuple[int, Player], None, None]:
-        for index, player in enumerate(
-                self.players[self.next_player_index:] + self.players[:self.next_player_index]):
+        n = len(self.players)
+        for offset in range(n):
+            abs_index = (self.next_player_index + offset) % n
+            player = self.players[abs_index]
             if player.is_active:
                 self._skip_players = False
-                yield index, player
+                yield abs_index, player
             if self._everyone_played or self.everyone_folded:
                 self.__logger.debug(
                     "########## EVERYONE %s ##########" % "FOLDED" if self.everyone_folded else "PLAYED")
@@ -202,9 +212,12 @@ class CardGame(Game):
         :param to: Player, CardGame or a buffer_list to give to (anything else will fail)
         """
         if isinstance(give, list):
-            for card in give:
+            for card in list(give):
                 self.player_give_to(player, card, to)
+            return
         card = player.remove_from_hand(give)
+        if not card:
+            raise CheaterDetected(f"{player} does not possess {give}")
         if isinstance(to, Player):
             to.add_to_hand(card)
         elif isinstance(to, CardGame):
@@ -323,13 +336,15 @@ class CardGame(Game):
                 player.plays = []
             # If player played cards, confirm play
             player_played = self._do_play(index, player, cards)
+            if player_played:
+                self._last_play_index = index
             if cards and not player_played:
                 self.send_all("%s are miss-played."
                               " %s keep his cards and play again" % ([_.unicode_safe() for _ in cards], player))
-            # if player folded, when everyone else folded, next player is current player
+            # if player folded, when everyone else folded, next player is whoever played last
             if self.everyone_folded:
                 self._skip_players = False
-                self.next_player_index = index
+                self.next_player_index = self._last_play_index
             # player played, next player should not be current player
             elif self._count_active_players:
                 self._skip_players = False
@@ -376,35 +391,49 @@ class CardGame(Game):
             else:
                 cards = self._wait_player_action(player)
                 player.plays = []  # Once synced with game, reset player's play
-            if not self.required_cards:
+                if not cards and not player.folded:
+                    # Timeout or missing action on network client: auto-resolve authoritatively
+                    if self.__pile:
+                        player.set_fold(True)
+                    elif player.hand:
+                        forced = player.remove_from_hand(player.hand[0])
+                        cards = [forced] if forced else []
+            if player.folded:
+                player.is_action_required = False
+                player.set_played()
+                cards = []
+                break
+            if not self.required_cards and cards:
                 # First-player -> his card count become required card for other to play.
                 self.required_cards = len(cards)
-            if not player.is_action_required or player.folded or \
-                    cards and len(cards) == self.required_cards and self.card_can_be_played(cards[0]):
+            if cards and len(cards) == self.required_cards and self._validate_combo_play(cards):
+                player.is_action_required = False
                 player.set_played()
                 break  # Player played required_cards cards, and can play them
 
             # Player did not play required_cards cards, or cards are not powerful enough, send message
-            if not player.folded:
-                self._send_player(player, f"Card{'s' if len(cards) > 1 else ''}"
-                                          " not powerful enough. Pick again")
-            else:  # Fail-safe for unexpected behaviour...
-                self._send_player(player, f"Not enough {cards[0].number} in hand" if cards
-                else f"No card{'s' if len(cards) > 1 else ''} played")
+            self._send_player(player, f"Card{'s' if len(cards) > 1 else ''}"
+                                      " not valid or not powerful enough. Pick again")
 
             # AND Give cards back to player
             for card in cards:  # Give cards back...
                 player.add_to_hand(card)
+            cards = []
+            if not self.__pile and self.required_cards:
+                self.required_cards = 0
 
         self.send_all(f"{player} played {[_.unicode_safe() for _ in cards]}" if cards else f"{player} Folded.")
         return cards
 
+    def _validate_combo_play(self, cards: list[Card]) -> bool:
+        return bool(cards) and all(self.card_can_be_played(c) for c in cards)
+
     def card_can_be_played(self, card):
         """
          A simple card game usually allows a player to play a card if the pile is empty,
-         OR if card >= card_on_top_of_pile
+         OR if card >= card_on_top_of_pile under current rule order
         """
-        return not self.__pile or card >= self.__pile[-1]
+        return not self.__pile or self.card_power(card) >= self.card_power(self.__pile[-1])
 
     def __queen_of_heart_starts(self) -> int:
         """
@@ -428,8 +457,8 @@ class CardGame(Game):
         Game sets current player to losers
         :returns: True if player lost, False otherwise"""
         status = False
-        if self.game_rules.finish_with_best_card_loose and player.hand and \
-                not len(player.hand) and self.best_card_played:
+        if self.game_rules.finish_with_best_card_loose and \
+                len(player.hand) == 0 and self.best_card_played:
             self.set_win(player, False)
             status = True
         return status
@@ -457,16 +486,24 @@ class CardGame(Game):
             :return: True if player has been able to play, False otherwise
         """
         self.__logger.info("%s tries to play %s", player, [card.unicode_safe() for card in cards])
+        if not cards:
+            return False
+        for card in cards:
+            if not self.valid_card(card):
+                raise CheaterDetected("Card is not from this game")
         # Check that every card given by the player can be played
-        if [self.card_can_be_played(card) for card in cards].count(True) != len(cards):
+        if not all(self.card_can_be_played(card) for card in cards):
             return False
 
         # Cards can be played, add them to pile
         [self.__add_to_pile(card) for card in cards]
-        player.last_played = cards
+        player.last_played = list(cards)
         player.set_played(True)
 
-        return self.set_win(player)  # if player has no more cards, he wins (or lose depending on rules)
+        if len(player.hand) == 0:
+            if not self.player_lost(player):
+                self.set_win(player, True)
+        return True
 
     def __reset_fold_status(self) -> None:
         """ Reset players fold status for next round """
@@ -505,7 +542,6 @@ class CardGame(Game):
         super()._update_game_rules(param)
         self._logger.debug(f"afterwards : {self.game_rules.__dict__()}")
 
-    @abstractmethod
     def _check_card(self, card, num, color):
         return card.number == num and card.color == color
 
@@ -515,65 +551,123 @@ class CardGame(Game):
         @self.route(f"/{Play.request['message']}/{Play.REQUIRED}", methods=Play.methods)
         def play(player):
             """
-            implement Game logic for this method
+            implement authoritative play route
             :param player: player we received message from
-            :return:  200 | 401
+            :return:  200 | 400 | 401 | 403 | 409
             """
+            with self._lock:
+                found: Human = self.get_player(player)
+                if not found or not found.is_human:
+                    return make_response({"error": "Player not found"}, 403)
+                if not found.verify_token(request.headers.get('token')):
+                    return make_response({"error": "Invalid token"}, 401)
+                if not found.is_action_required:
+                    return make_response({"error": "Not your turn"}, 409)
 
-            player: Human = self.get_player(player)
-            assert player and player.is_human and player.is_action_required
-            assert player.token == request.headers.get('token')
-            plays = json.loads(request.data).get("request").get("plays")
-            self._logger.info(plays)
-            if not plays:
-                player.set_fold()
-            else:
+                payload = request.get_json(silent=True)
+                if not isinstance(payload, dict):
+                    return make_response({"error": "Invalid JSON payload"}, 400)
+                req_obj = payload.get("request")
+                plays = req_obj.get("plays") if isinstance(req_obj, dict) else payload.get("plays")
+                if not isinstance(plays, list):
+                    return make_response({"error": "plays must be a list"}, 400)
+
+                if not plays:
+                    if not self.__pile and self.required_cards == 0:
+                        return make_response({"error": "Cannot fold when opening a round"}, 400)
+                    found.set_fold()
+                    found.is_action_required = False
+                    return make_response('OK', 200)
+
+                matched_cards = []
+                used_indices = set()
                 for _play in plays:
-                    num, color = _play.split(',')
-                    color = Card.from_unicode(color)
-                    self.__logger.debug("player's hand %s" % player.hand)
-                    self._logger.debug("Searching %s / %s in player's hand" % (num, color))
-                    card_found = False
-                    for card in player.hand:
-                        if self._check_card(card, num, color):
-                            card_found = True
-                            self.player_give_to(player, card, player.plays)
+                    if not isinstance(_play, str) or ',' not in _play:
+                        return make_response({"error": "Invalid card format"}, 400)
+                    num, color_name = _play.split(',', 1)
+                    color = Card.from_unicode(color_name)
+                    if not color:
+                        return make_response({"error": "Unknown card color"}, 400)
+                    match_idx = None
+                    for idx, card in enumerate(found.hand):
+                        if idx not in used_indices and self._check_card(card, num, color):
+                            match_idx = idx
                             break
-                    if not card_found:
-                        self._logger.critical("Card not found in player's hand")
+                    if match_idx is None:
+                        return make_response({"error": "Card not found in player's hand"}, 400)
+                    used_indices.add(match_idx)
+                    matched_cards.append(found.hand[match_idx])
 
-            if player.folded or player.plays:
-                player.is_action_required = False  # Game's async-loops self-synchronise with this
-            return make_response('OK', 200)
+                if self.required_cards and len(matched_cards) != self.required_cards:
+                    return make_response({"error": "Wrong number of cards"}, 400)
+                if not self._validate_combo_play(matched_cards):
+                    return make_response({"error": "Cards cannot be played"}, 400)
+
+                self.player_give_to(found, matched_cards, found.plays)
+                found.is_action_required = False
+                return make_response('OK', 200)
 
         @self.route(f"/{Fold.request['message']}/{Fold.REQUIRED}", methods=Fold.methods)
         def fold(player):
             """
-            implement Game logic for this method
+            implement authoritative fold route
             :param player: player we received message from
-            :return:  200 | 401
+            :return:  200 | 400 | 401 | 403 | 409
             """
-
-            player: Human = self.get_player(player)
-            assert player and player.is_human and player.is_action_required
-            assert player.token == request.headers.get('token')
-            plays = json.loads(request.data).get("request").get("plays")
-            if not plays:
-                player.set_fold()
-            if player.folded or player.plays:
-                player.is_action_required = False  # Game's async-loops self-synchronise with this
-            return make_response('OK', 200)
+            with self._lock:
+                found: Human = self.get_player(player)
+                if not found or not found.is_human:
+                    return make_response({"error": "Player not found"}, 403)
+                if not found.verify_token(request.headers.get('token')):
+                    return make_response({"error": "Invalid token"}, 401)
+                if not found.is_action_required:
+                    return make_response({"error": "Not your turn"}, 409)
+                if not self.__pile and self.required_cards == 0:
+                    return make_response({"error": "Cannot fold when opening a round"}, 400)
+                found.set_fold()
+                found.is_action_required = False
+                return make_response('OK', 200)
 
         @self.route(f"/{Give.request['message']}/{Give.REQUIRED}", methods=Give.methods)
         def give(player):
             """
-            implement Game logic for this method
+            implement authoritative give route
             :param player: player we received message from
             :return: what player gives
             """
-            player: Human = self.get_player(player)
-            assert player and player.is_human and player.is_action_required
-            plays = request.data
-            player.plays = plays
-            player.is_action_required = False  # Game's async-loops self-synchronise with this
-            return plays
+            with self._lock:
+                found: Human = self.get_player(player)
+                if not found or not found.is_human:
+                    return make_response({"error": "Player not found"}, 403)
+                if not found.verify_token(request.headers.get('token')):
+                    return make_response({"error": "Invalid token"}, 401)
+                if not found.is_action_required:
+                    return make_response({"error": "Exchange not expected now"}, 409)
+                payload = request.get_json(silent=True)
+                if not isinstance(payload, dict):
+                    return make_response({"error": "Invalid JSON payload"}, 400)
+                req_obj = payload.get("request")
+                plays = req_obj.get("plays") if isinstance(req_obj, dict) else payload.get("plays")
+                if not isinstance(plays, list) or not plays:
+                    return make_response({"error": "plays must be a non-empty list"}, 400)
+                matched = []
+                used_indices = set()
+                for _play in plays:
+                    if not isinstance(_play, str) or ',' not in _play:
+                        return make_response({"error": "Invalid card format"}, 400)
+                    num, color_name = _play.split(',', 1)
+                    color = Card.from_unicode(color_name)
+                    if not color:
+                        return make_response({"error": "Unknown card color"}, 400)
+                    match_idx = next(
+                        (i for i, c in enumerate(found.hand)
+                         if i not in used_indices and c.number == num and c.color == color),
+                        None,
+                    )
+                    if match_idx is None:
+                        return make_response({"error": "Card not in hand"}, 400)
+                    used_indices.add(match_idx)
+                    matched.append(found.hand[match_idx])
+                found.plays = matched
+                found.is_action_required = False
+                return make_response({"ok": True, "plays": [c.unicode_safe() for c in matched]}, 200)

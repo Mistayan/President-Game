@@ -28,13 +28,19 @@ class Human(Player):
 
     def renew_token(self):
         """ generate a new random token """
-        self.__token = secrets.token_hex(100)
-        self.__logger.debug("Updated token to %s", self.__token)
+        self.__token = secrets.token_urlsafe(32)
+        self.__logger.debug("Updated token for %s", self.name)
 
     @property
     def token(self):
         """ returns player's token"""
         return self.__token
+
+    def verify_token(self, candidate: str | None) -> bool:
+        """ constant-time token verification """
+        if not self.__token or not isinstance(candidate, str) or not candidate:
+            return False
+        return secrets.compare_digest(self.__token, candidate)
 
     def ask_n_cards_to_play(self) -> int:
         """ HUMAN ONLY

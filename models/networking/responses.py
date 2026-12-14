@@ -17,6 +17,17 @@ class Message(SerializableClass):
     """ Base class for messages templates """
     TIMEOUT: Final = 40  # seconds
 
+    def __init__(self):
+        super().__init__()
+        if hasattr(type(self), "request") and isinstance(type(self).request, dict):
+            self.request = dict(type(self).request)
+            if isinstance(self.request.get("plays"), list):
+                self.request["plays"] = list(self.request["plays"])
+            if isinstance(self.request.get("rules"), dict):
+                self.request["rules"] = dict(self.request["rules"])
+        if hasattr(type(self), "headers") and isinstance(type(self).headers, dict):
+            self.headers = dict(type(self).headers)
+
 
 # DO NOT EDIT CLASSES BELOW (unless you change code accordingly)!
 # Game will fail

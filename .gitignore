@@ -1,3 +1,13 @@
 .idea/
 *.json
-venv
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/tsconfig.json
+venv/
+.venv/
+Saves/
+__pycache__/
+*.pyc
+*.pyo
+frontend/node_modules/
+frontend/dist/

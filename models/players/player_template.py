@@ -141,19 +141,23 @@ class Player(SerializableObject, ABC):
 
     def remove_from_hand(self, card: Card) -> Card | None:
         """
-        remove a specified card form player's hand
+        remove a specified card from player's hand (matching identity first, then exact rank+suit)
         :param card: the card to remove from player's hand
         :return: the card removed from player's hand
         """
         if not isinstance(card, Card):
             raise ValueError("card must be an instance of Card.")
-        if card in self.hand:
-            self.hand.remove(card)
-            self._logger.debug("%s removed %s from hand", self, card.unicode_safe())
-        else:
-            card = None
-
-        return card
+        for idx, owned in enumerate(self.hand):
+            if owned is card:
+                removed = self.hand.pop(idx)
+                self._logger.debug("%s removed %s from hand", self, removed.unicode_safe())
+                return removed
+        for idx, owned in enumerate(self.hand):
+            if owned.number == card.number and owned.color == card.color:
+                removed = self.hand.pop(idx)
+                self._logger.debug("%s removed %s from hand", self, removed.unicode_safe())
+                return removed
+        return None
 
     @property
     def is_active(self) -> bool:
@@ -196,7 +200,12 @@ class Player(SerializableObject, ABC):
     @property
     def hand_as_colors(self):
         """ return cards from hand as colors only """
-        return [self.game.game_rules.COLORS[card.color] for card in self.hand]
+        colors_map = (
+            self.game.game_rules.COLORS
+            if self.game and getattr(self.game, "game_rules", None)
+            else CardGameRules.COLORS
+        )
+        return [colors_map[card.color] for card in self.hand]
 
     @property
     def max_combo(self):
@@ -257,9 +266,19 @@ class Player(SerializableObject, ABC):
         """obj as complex repr"""
         return self.__str__()
 
-    def sort_hand(self) -> None:
+    def sort_hand(self, values_order: list[str] | None = None) -> None:
         """ Sort player's hand by cards power."""
-        self.hand.sort()
+        order = (
+            values_order
+            or (
+                getattr(self.game.game_rules, "values", None)
+                if self.game and getattr(self.game, "game_rules", None)
+                else None
+            )
+            or CardGameRules.VALUES
+        )
+        suit_order = list(CardGameRules.COLORS)
+        self.hand.sort(key=lambda c: (order.index(c.number), suit_order.index(c.color)))
 
     def choose_cards_to_play(self, n_cards_to_play, override: str = None) -> list[Card]:
         """ use override to force input from external sources, instead of builtins inputs

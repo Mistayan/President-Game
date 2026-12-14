@@ -1,85 +1,218 @@
-# Le jeu du président
+# Card Arena — Le Jeu du Président
 
-## How to use :
-```shell
-# git clone https://github.com/Mistayan/President-Game.git
-# cd President-Game
-py setup.py --interface
-```
+Plateforme de jeux de cartes multijoueur **serveur-autoritaire** avec rendu **3D temps réel (Three.js)** et repli automatique en **2.5D**, illustrée avec le **Président** (3 à 6 joueurs) et un **Jeu de Cartes Classique** générique (2 à 12 joueurs).
 
-## Test program
+![Aperçu 3D de Card Arena — Mode Président](docs/images/arena-3d-preview.png)
 
-```shell
-# git clone https://github.com/Mistayan/President-Game.git
-# cd President-Game
-py setup.py
-venv/Scripts/python -m unittest discover -s tests
-```
+---
 
-## If you wish to test that the game actually works using networking :
+## Lancer le serveur de jeu
 
-Start the server, using docker compose
+### Prérequis
+- **Python 3.9+** (testé avec Python 3.11)
+- **Node.js 20+** (uniquement requis pour compiler ou modifier le frontend 3D Three.js + Vite ; sans build Vite, le serveur sert automatiquement l'interface 2.5D native)
+
+### Installation et démarrage rapide
+
+1. **Cloner le dépôt et installer le backend Python :**
 
 ```shell
-docker compose up --force-recreate 
+git clone https://github.com/Mistayan/President-Game.git
+cd President-Game
+python -m venv venv
 ```
 
-Then, you can connect to the newly generated server, that uses MongoDB to store games
+*Sous Windows (PowerShell) :*
+```powershell
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+*Sous Linux / macOS :*
+```shell
+./venv/bin/python -m pip install -r requirements.txt
+```
+
+2. **Compiler l'interface graphique 3D (Three.js + Vite) :**
+
+*Sous Windows (PowerShell — utilisez `npm.cmd` si l'exécution de scripts `.ps1` est restreinte) :*
+```powershell
+cd frontend
+npm.cmd install
+npm.cmd run build
+cd ..
+```
+
+*Sous Linux / macOS :*
+```shell
+cd frontend && npm install && npm run build && cd ..
+```
+
+3. **Démarrer le serveur multijoueur :**
+
+```powershell
+# Windows
+.\venv\Scripts\python.exe run_server.py
+```
 
 ```shell
-py setup.py --interface
+# Linux / macOS
+./venv/bin/python run_server.py
 ```
 
-[[__TOC__]]
+Le serveur démarre par défaut sur **`http://localhost:5001`** (ou le premier port libre à partir de `5001`) et sert automatiquement le bundle `frontend/dist/` s'il existe, sinon `frontend/`.
 
-Le président (aussi appelé le troufion) est un jeu de cartes rapide et amusant, au cours duquel la
-hiérarchie des joueurs changera à chaque manche.
-Le vainqueur d'une manche devient le président, alors que le perdant est proclamé troufion.
-Une fois que vous maitriserez les règles de base, vous pourrez essayer différentes
-variantes de ce jeu très populaire.
+### Jouer en multijoueur
 
-Règles du jeu :
+Créez une table depuis le salon (choisissez **Président** ou **Jeu de Cartes Classique**, ajustez les IA et personnalisez les règles), puis partagez le **code de salon** ou le lien direct `/?room=<CODE>`.
 
-- Ce jeu se joue de 3 à 6 joueurs.
-- Lors du premier tour, le joueur possédant la dame de coeur commence.
-- L'ensemble des cartes sont distribuées aux joueurs de la manière la plus homogène.
-- Ce jeu se joue par tours. Tant que quelqu'un peut et veut jouer, le tour continue et tourne dans
-  le sens horaire.
-- Le premier joueur choisit des cartes d'une même valeur et les pose sur la table.
-- Suite à cela, chaque joueur doit fournir autant de cartes que le joueur précédent des cartes
-  d'une valeur supérieure ou égale.
-- Un joueur a le droit de sauter son tour et reprendre le tour d'après.
-- Un tour est fini lorsque plus personne ne joue. C'est alors le dernier à avoir joué qui ouvre la
-  manche suivante. Ou si un joueur pose un ou plusieurs deux. Ce qui mets immédiatement fin au
-  tour.
-- L'objectif est d'être le premier à ne plus avoir de cartes. Ce joueur est alors déclaré président
-  de la manche.
-- Les joueurs restants continuent à jouer jusqu'à ce qu'il n'y ait plus qu'un joueur qui ait des
-  cartes en main, il est alors déclaré 'troufion'
+#### 1. Sur le même poste
+- Ouvrez `http://localhost:5001` dans votre navigateur et partagez `http://localhost:5001/?room=<CODE>`.
+- Chaque onglet stocke sa session dans `sessionStorage` : vous pouvez donc incarner plusieurs joueurs en ouvrant plusieurs onglets sur le même ordinateur.
 
-On décide alors ou non de jouer une nouvelle manche. Ce sera le troufion qui ouvrira la partie.
+#### 2. En réseau local (LAN / même Wi-Fi)
+`run_server.py` écoute par défaut sur toutes les interfaces (`0.0.0.0:5001`), ce qui le rend directement accessible aux appareils du même réseau.
 
-## Rush 1
+1. **Récupérez votre adresse IP locale** (de type `192.168.x.x` ou `10.x.x.x`) :
+   - **Windows (PowerShell / CMD) :**
+     ```powershell
+     ipconfig
+     ```
+     Repérez la ligne `Adresse IPv4` de votre carte Wi-Fi ou Ethernet active (ou directement via PowerShell : `(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback' -and $_.IPAddress -notlike '169.254.*' }).IPAddress`).
+   - **macOS :**
+     ```shell
+     ipconfig getifaddr en0
+     ```
+   - **Linux :**
+     ```shell
+     hostname -I
+     ```
+2. **Ouvrez et partagez le lien réseau** : accédez vous-même au jeu via `http://<VOTRE_IP_LOCALE>:5001` (le bouton **Copier lien** dans la barre du haut reprendra ainsi automatiquement cette adresse IP) et envoyez `http://<VOTRE_IP_LOCALE>:5001/?room=<CODE>` aux autres joueurs.
+3. **Pare-feu** : si vos amis n'arrivent pas à se connecter en LAN, autorisez le port TCP **`5001`** en entrée (ou Python/`waitress`) dans votre pare-feu local.
 
-Générer un deck de 52 cartes.
-Rédiger les méthodes magiques permettant de comparer deux cartes.
+#### 3. En ligne via Cloudflare Tunnel (`cloudflared`)
+Pour héberger une partie sur Internet **sans ouvrir de port sur votre box/routeur** et bénéficier automatiquement du **HTTPS** (compatible avec le flux temps réel SSE) :
+
+- **Méthode rapide (sans compte Cloudflare) :**
+  1. Installez [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) :
+     ```powershell
+     # Windows (winget)
+     winget install --id Cloudflare.cloudflared
+     ```
+     ```shell
+     # macOS (Homebrew)
+     brew install cloudflared
+     ```
+     *(Sous Linux, installez le paquet `cloudflared` via les dépôts Cloudflare ou le binaire officiel.)*
+  2. Lancez d'abord le serveur de jeu (`.\venv\Scripts\python.exe run_server.py`), puis ouvrez un second terminal et exposez le port local :
+     ```shell
+     cloudflared tunnel --url http://localhost:5001
+     ```
+  3. Copiez l'adresse publique générée (de la forme `https://<sous-domaine>.trycloudflare.com`), ouvrez-la et partagez `https://<sous-domaine>.trycloudflare.com/?room=<CODE>` à vos joueurs (ou cliquez sur **Copier lien** depuis cette URL).
+
+- **Méthode permanente (avec votre propre domaine Cloudflare) :**
+  Authentifiez-vous une fois avec `cloudflared tunnel login`, créez un tunnel nommé (`cloudflared tunnel create card-arena`), associez un sous-domaine (`cloudflared tunnel route dns card-arena cartes.votredomaine.tld`), puis redirigez-le vers `http://localhost:5001` via `cloudflared tunnel run` (ou depuis le tableau de bord Cloudflare Zero Trust → *Networks → Tunnels*).
+
+### Options du serveur & tests
+
+```shell
+# Exemples d'options pour run_server.py
+venv/Scripts/python run_server.py --host 0.0.0.0 --port 5001 --ai-delay-ms 650
+venv/Scripts/python run_server.py --save-games          # Enregistre les parties en base/JSON
+venv/Scripts/python run_server.py --legacy-president    # Ancien serveur CLI historique
+```
+
+**Exécuter les suites de tests :**
+```powershell
+# Tests Python (moteur, règles, non-régression, autorité serveur, SSE)
+.\venv\Scripts\python.exe -m unittest discover -s tests
+
+# Tests JavaScript (store, descripteur, layout 3D, repli WebGL)
+cd frontend ; npm.cmd test ; cd ..
+```
+
+### Autres modes (CLI historique & Docker)
+- **Ancien client terminal (CLI)** : `py run_interface.py` (ou `py setup.py --interface`).
+- **Docker Compose (serveur + MongoDB)** :
+  ```shell
+  docker compose up --force-recreate
+  ```
+
+---
+
+## Détails techniques
+
+### 1. Architecture serveur-autoritaire
+
+Toutes les décisions de jeu et validations sont exécutées exclusivement côté serveur dans [models/games/authoritative_engine.py](models/games/authoritative_engine.py) (`AuthoritativeCardSession`) et [models/games/room_manager.py](models/games/room_manager.py) :
+
+- **Source de vérité unique sous verrou (`threading.RLock`)** : le serveur gère l'état canonique (`LOBBY` → `EXCHANGE` → `PLAYING` → `GAME_OVER`), le mélange/distribution des 52 cartes et l'enchaînement des tours (avec minuterie automatique pour les IA et délai de tour côté serveur).
+- **Authentification par jeton opaque** : chaque joueur reçoit un jeton unique (`secrets.token_urlsafe`) vérifié en temps constant via `secrets.compare_digest`, protégeant aussi les reconnexions sur les sièges déconnectés en cours de partie.
+- **Anti-triche et anti-race (`stateVersion`)** : chaque requête `/play`, `/fold` ou `/give` vérifie l'appartenance des cartes en main, leur unicité, la présence dans le paquet de la partie, la compatibilité avec la pile et la hiérarchie active (y compris inversée sous Révolution), avant toute mutation atomique. Un `expectedVersion` obsolète est rejeté en `409 Conflict`.
+- **Aucune fuite d'information cachée** : `get_view_for(token)` filtre chaque snapshot REST et chaque message SSE par destinataire (les mains adverses, l'ordre du paquet et les cartes échangées par d'autres joueurs sont systématiquement masqués).
+- **Routes historiques durcies** : les routes Flask héritées de [models/games/game_template.py](models/games/game_template.py), [models/games/card_games/card_game.py](models/games/card_games/card_game.py) et [models/games/card_games/variances/president/president_game.py](models/games/card_games/variances/president/president_game.py) appliquent les mêmes garde-fous (jetons obligatoires, validation de bornes dans [rules.py](rules.py), état de Révolution isolé par instance).
+
+### 2. Moteur générique multi-jeux
+
+Le registre [models/games/registry.py](models/games/registry.py) expose dynamiquement les variantes disponibles via `GET /api/catalog` ainsi que le schéma de leurs règles (`rulesSchema`) et la définition du jeu de cartes (`deckSpec`) :
+
+| Variante | Classe moteur | Joueurs | Particularités |
+|---|---|---|---|
+| `president` (**Président**) | `PresidentGame` | 3 à 6 | Rangs (Président, Vice, Neutre, Troufion), échanges inter-manches, Révolution (carré), règle Ta-Gueule |
+| `card_game` (**Jeu de Cartes Classique**) | `CardGame` | 2 à 12 | Base générique de défausse par plis montants sans hiérarchie de rangs |
+
+L'interface client génère automatiquement les cartes de sélection de jeu et les formulaires de règles à partir de `/api/catalog` : ajouter une nouvelle variante côté Python suffit pour la rendre jouable dans le salon et sur la table.
+
+### 3. API HTTP & flux temps réel (SSE)
+
+Hébergée par [models/games/web_server.py](models/games/web_server.py) :
+
+| Méthode & Route | Rôle |
+|---|---|
+| `GET /api/health` | État du serveur et nombre de salons actifs |
+| `GET /api/catalog` | Catalogue des jeux et schémas de règles configurables |
+| `GET /api/rooms` / `POST /api/rooms` | Lister ou créer un salon multijoueur |
+| `POST /api/rooms/<id>/join` / `leave` | Rejoindre (ou reconnecter avec jeton), observer ou quitter un salon |
+| `POST /api/rooms/<id>/config` | Modifier variante, IA ou règles (hôte uniquement, en `LOBBY`) |
+| `POST /api/rooms/<id>/start` | Démarrer la manche ou lancer une revanche (`rematch: true`) |
+| `GET /api/rooms/<id>/state` | Snapshot sanitisé spécifique au joueur / spectateur |
+| `GET /api/rooms/<id>/events` | Flux Server-Sent Events (`event: state`) sanitisé par client |
+| `POST /api/rooms/<id>/play` / `fold` / `give` | Soumettre un coup, passer son tour ou effectuer un échange |
+| `POST /api/rooms/<id>/chat` | Envoyer un message dans le chat de table (limité et sanitisé) |
+
+### 4. Interface graphique JS & moteur de rendu 3D pluggable
+
+- **Architecture découplée** : [ApiClient.js](frontend/src/net/ApiClient.js) et [GameStore.js](frontend/src/state/GameStore.js) gèrent la synchronisation serveur et les événements incrémentaux indépendamment du rendu.
+- **Contrat de rendu** ([frontend/RENDERER_CONTRACT.md](frontend/RENDERER_CONTRACT.md)) : [RendererRegistry.js](frontend/src/renderer/RendererRegistry.js) sélectionne automatiquement [ThreeArenaRenderer.js](frontend/src/renderer/ThreeArenaRenderer.js) (Three.js / WebGL 2, priorité `100`) et bascule proprement sur [Tabletop2DRenderer.js](frontend/src/renderer/Tabletop2DRenderer.js) (2.5D, priorité `10`) si WebGL 2 est indisponible ou via le sélecteur dans le HUD.
+- **Effets visuels 3D** : table PBR thématisée par jeu, cartes 3D recto-verso générées sur canvas haute netteté, main en éventail interactive par raycasting, sièges radiaux jusqu'à 12 joueurs, et animations sur distribution, lancer de plis, échanges, **Révolution**, **Ta-Gueule** et victoire.
+
+---
+
+### Règles du jeu du Président
+
+- Ce jeu se joue de 3 à 6 joueurs (le mode **Jeu de Cartes Classique** accepte de 2 à 12 joueurs).
+- L'ordre normal des cartes va du `3` (plus faible) au `2` (plus fort) : `3 < 4 < ... < 10 < J < Q < K < A < 2`.
+- Lors de la première manche, le joueur possédant la **Dame de Cœur (`Q♥`)** commence.
+- Le premier joueur d'un pli choisit une ou plusieurs cartes de même valeur ; les joueurs suivants doivent fournir le même nombre de cartes d'une valeur supérieure ou égale (ou passer).
+- Poser la carte la plus forte (`2` en temps normal, `3` en Révolution) clôt immédiatement le pli (option configurable).
+- **Révolution** : poser 4 cartes de même valeur inverse la hiérarchie des cartes pour la manche (ou jusqu'à un autre carré).
+- **Ta-Gueule** *(optionnel)* : égaliser exactement le coup précédent fait sauter le tour du joueur suivant.
+- Terminer sa main sur la carte la plus forte fait perdre la manche (*Troufion*) si la règle est active.
+- En manche suivante, le **Troufion** donne ses meilleures cartes au **Président** (et le **Vice-Troufion** au **Vice-Président** à partir de 5 joueurs), qui choisissent en retour les cartes à rendre. Le **Troufion** entame la manche suivante.
+
+---
+
+### Historique de conception (Rush 1 → Rush 4)
+
+#### Rush 1 — Cartes et Paquet
+Générer un deck de 52 cartes et rédiger les méthodes de comparaison (`2 > A > K > Q > J > 10 > ... > 3`).
 
 ```mermaid
 classDiagram
     Deck *-- Card
     Deck : +[Card] cards
-    
 ```
 
-Attention, la carte la plus forte est le `2`, puis l'as, puis le `R`, `D`, `V`, `10`, `9`... .
-
-## Rush 2
-
-### Décomposition du problème
-
-Le jeu du président est un __jeu__ | __de cartes__ avec certaines __regles__.<br>
-Nous requérons de pouvoir sauvegarder nos données de jeu --> __DB__
-
+#### Rush 2 — Modèle objet & variantes
 ```mermaid
 classDiagram
     Database *-- Game
@@ -90,97 +223,21 @@ classDiagram
     Game *-- Player
     Player <|-- AIPlayer
     Player <|-- HumanPlayer
-    class Game{
-        Meta: ABC
-        +[Player] players
-        +[Database] __db
-        +register_player()
-        +save_results()
-    }
-    class CardGame{
-        +Deck
-        +start()
-    }
-    class Database{
-        +update()
-    }
-    class Player{
-        +String name
-        +[Card] hand
-        +add_to_hand()
-        +remove_from_hand()
-        +play()
-    }
-        class AIPlayer{
-        +play()
-    }
-    class HumanPlayer{
-        +play()
-    }
-
-    class Deck{
-        +[Card] cards
-        +shuffle()
-    }
-    class Card{
-        +number
-        +color
-    }
-```
-
-### Le jeu du président
-
-Comme annoncé, le jeu du __President__ est un __jeu de cartes__ <br>
-Il possède des __règles supplémentaires__ par rapport à un jeu de cartes classique <br>
-Ce jeu possède aussi son propre __système de classement des joueurs__, chaque rang ayant des
-__avantages__ donnés en nombre de cartes, à échanger lors de la prochaine partie <br>
-Un joueur peut jouer un __jeu de cartes__ ou le jeu du __Président__.
-Le __jeu__ accepte de recevoir des cartes de la part des joueurs --> __play()__<br>
-Il peut forcer les joueurs à échanger leurs cartes lors du début d'une __nouvelle partie__
-
-```mermaid
-classDiagram
     CardGame <|-- PresidentGame
     RankingRules *-- PresidentRankings
     PresidentRules *-- PresidentGame
     PresidentRankings *-- PresidentGame
-    
-    class CardGame{
-        +queen_of_heart_start()
-        +start()
-        +show_players()
-        +winners()
-    }
-    class PresidentGame{
-        start() --> super()
-        winners() <-- super()
-    }
-    class PresidentRankings{
-        +rank_name
-        +advantage()
-    }
-
-    
 ```
 
-## Rush 3
-
-Implémenter une petite interface pour représenter les cartes au sein
-de la console et permettre au joueur de choisir les cartes à jouer.
-
-Il est possible de sélectionner plusieurs cartes dès lors qu'elles ont la même valeur.
-
+#### Rush 3 — Protocole réseau et serveur Flask
 ```mermaid
 classDiagram
     class Cli{
-    StdIO (print / input)
-    }
-    class Game{
-    (or any dependent)
+        StdIO (print / input)
     }
     class Server{
-    +receive()
-    +send_all()
+        +receive()
+        +send_all()
     }
     class Interface{
         +update()
@@ -188,192 +245,35 @@ classDiagram
         +disconnect()
         +start()
     }
-    class Response{
-    }
-    class Player{
-        +play()
-    }
     Cli <--> Player
     Cli <--> Game
     Interface <-- Cli
     Server <|-- Game
     Response *-- Server
     Server *-- Interface
-
 ```
 
-### Table temporelle :
-
-```mermaid
-sequenceDiagram
-    participant Human
-    Human->>Interface: Run()
-    Interface->>Human: Pseudo ?
-    Human->>Interface: Pseudo
-    Interface->>Human: what to do ?
-    Human->>Interface: Connect
-    Interface->>Game: Connect(<player>, <token: on_reconnect>)
-    Game->>Game: internal verifications :<br>header valid<br>player registered ?<br>token valid ? ...
-    Game->>Interface: JWT(<player>, <token>) | 403
-    Interface->>Game: Update(<player>, <game>)
-    Game->>Interface: <player>, <game>
-    Interface->>Human: Connected
-    loop think
-        Human->>Human: Choose game and options
-    end
-    Human->>Interface: Apply options
-    Note right of Human: options: select to change value
-    Interface->>Human: valid options
-    Human->>Interface: Start
-    Interface->>Game: Start <player><token><options>
-    Game->>Game: if 200:<br>distribute,<br>start game
-    Game->>Interface: 200 | 403
-    
-    loop GAME LOOP]<br>[while game_running or Human ONLINE
-        Interface->>Game: Update
-        Game->>Interface: Update
-        Interface->>Interface: Update player and game status
-        Interface->>Human: send_print(game_infos) 
-        
-        loop action required]<br>[While not 200]<br>[TIMEOUT: 30s
-            Interface->>Human: <br>if action_required : play()
-            Interface-->>Human: print hand
-            Human-->>Interface: choose cards
-            Interface->>Game: Play(<player><token><cards>)
-            Game->>Game: token and cards valid -> change player status<br>Update
-            Game->>Interface: 200 | 401 | 403            
-        end
-    end
-```
-
-Une vérification doit être mise en place pour voir si le choix de l'utilisateur est correct.
-
-## Rush 4
-
-Implémenter une interface graphique (TK ?)
-Faire communiquer l'interface d'un joueur au jeu
-
+#### Rush 4 — Interface graphique & rendu 3D serveur-autoritaire
 ```mermaid
 classDiagram
-    Player <--> Front
-    Front <--> PresidentGame
-    class Front {
-    Interface Visuelle
-    +prompt()
-    +display()
-    +receive()
-    }
-    
+    ThreeArenaRenderer --|> RendererInterface
+    Tabletop2DRenderer --|> RendererInterface
+    RendererRegistry o-- RendererInterface
+    HudOverlay --> ApiClient
+    LobbyView --> ApiClient
+    ApiClient <--> AuthoritativeWebServer
+    AuthoritativeWebServer *-- RoomManager
+    RoomManager *-- AuthoritativeCardSession
+    AuthoritativeCardSession --> GameVariantSpec
 ```
 
-## Avancements :
-
+#### Avancements :
 - [x] Présence d'un fichier `requirements.txt`
-- [x] Pertinence du fichier `Readme.md`
+- [x] Pertinence du fichier `README.md`
 - [x] Gestion de GIT
-- [x] Doctrings
-- [x] Nommage méthodes/classes/variables
-- [x] Un joueur face à 3 IA
-- [x] Generation des cartes
-- [x] Validation des tests unitaires
-- [x] Présentation CLI
-- [ ] Présentation graphique aboutie
-- [x] Fonctionnalités avancées de jeu du président
-
-> Réalisation des fonctionnalités en TDD / CDD.
-
-- [x] Présentation des joueurs en début de partie et affichage du nombre de cartes que chaque
-  joueur a en main.
-- [x] Le déroulé d'une manche.
-    - Chaque utilisateur doit fournir s'il peut (ou veut) la quantité de cartes demandées.
-    - Le vainqueur d'une manche ouvre la manche suivante
-    - Il existe un gagnant (celui qui a vidé sa main) et un perdant (le dernier joueur a encore
-      des cartes en main).
-- [x] Gestion d'une fin et lancement d'une nouvelle partie, affichage des scores
-- [x] Le mécanisme de troufion et de président
-    - En fonction du nombre de joueurs, et de la partie précédente il peut exister :
-        - Un président et un troufion si 3 joueurs (1 carte)
-        - Ajout d'un vice président et d'un vice troufion si 4+ (2 cartes (président <-> trouffion)
-          , 1 carte (vice <-> vice)
-    - Le troufion doit donner sa meilleure carte, le président choisit quelle carte donner
-- [x] Intelligence artificielle
-    - Ajouter un raisonnement simple en plus du raisonnement déjà existant.
-
-# TODO schema mermaid de sécurité timeline
-
-### TODO
-
-# Définition d'un standard pour dynamiser la création des routes du jeu :
-
-Afin de continuer sur le principe de découpage des objectifs de chaque module,
-Nous avons donc défini des routes standards à tout type de jeux, puis chaque style de jeu ouvrira les portes de nouveaux sous-parties des jeux.
-Dans notre cas initial, nous avons Un SERVEUR, qui exécute un JEU, de CARTES du PRESIDENT.
-Chaque héritage nous donne accès à de nouvelles fonctionnalités, câblées sur les logiques du jeu en cours d'exécution (instancié, et hérité de SERVER).
-
-Un jeu classique nous permet de nous connecter:
-```python
-# models/games/game_template.py
-@self.route(f"/{Connect.request['message']}/{Connect.REQUIRED}", methods=Connect.methods)
-def register(player) -> Response:
-    """ route to register to a game server """
-    if not self.get_player(player) or \
-            (self.get_disconnected(player) and player.token == request.headers.get("token")):
-        # If previously disconnected, log back in
-        self.__game_log.info("Registering %s", player)
-        player: Human = self.register(player, request.headers.get("token"))
-
-```
-
-Un jeu de carte doit pouvoir accepter qu'un joueur puisse jouer DES CARTES
-```python
-# models/games/card_games/card_game.py
-@self.route(f"/{Play.request['message']}/{Play.REQUIRED}",
-            methods=(Play.request['methods']))
-
-
-def play(player, plays):
-    player: Human = self.get_player(player)
-    if not player.is_human:
-        raise CheaterDetected("An AI cannot use this method...")
-```
-Chaque route spécifie des sécurités, empêchant un joueur de contrôler les actions d'une IA, ou toute autre action qui ne serait pas autorisée.
-
-
-```python
-# models/networking/responses.py
-class Play(Restricted):
-    REQUIRED = "<player>/<plays>"
-    request: dict = {'methods': ("POST",), 'message': "Play", 'plays': []}
-    POSSIBLE_VALUES = GameRules.values
-    POSSIBLE_COLORS = GameRules.COLORS
-    response: dict = {'token': None, 'player': None, "play": []}
-```
-Comme on peut le constater, l'action "Play" est restricted.
-Cela signifie que notre serveur attendra un token d'authentification valide pour le joueur effectuant la requête.
-Ce token est dispensé à chaque joueur, à sa connexion initiale, il est UNIQUE.
-On peut aussi remarquer que cette action est **dépendante des règles** actuelles.
-
-Ces actions sont instanciées par le joueur pour communiquer avec le serveur, et le serveur instancie l'action au moment ou il reçoit la transmition.
-Cela permet de contrôler les structures et contenus des échanges de manière innée.
-
-
-# Code quality
-
-```shell
-pylint $(git ls-files '*.py')
-# Your code has been rated at 7.73/10 (previous run: 7.73/10, +0.00) # 21/11/2022 20-38-00
-# Your code has been rated at 7.82/10 (previous run: 7.56/10, +0.26) # 21/11/2022 21-37-00
-```
-```shell
-./venv/Scripts/pylint ./models
-# Your code has been rated at 7.83/10 (previous run: 7.83/10, +0.00) # 21/11/2022 21-38-00
-# Your code has been rated at 8.28/10 (previous run: 8.16/10, +0.11) # 08/12/2022 12:05
-# Your code has been rated at 9.34/10 (previous run: 8.71/10, +0.63) # 08/12/2022 15:15
-
-```
-```shell
-./venv/Scripts/pylint ./tests
-# Your code has been rated at 9.18/10 (previous run: 8.99/10, +0.20) # 08/12/22 11:10
-# Your code has been rated at 9.32/10 (previous run: 9.24/10, +0.08) # 08/12/22 11:17
-
-```
+- [x] Docstrings et nommage méthodes/classes/variables
+- [x] Un joueur face à des IA et multijoueur humain temps réel
+- [x] Génération des cartes et validation par tests unitaires (Python + JS)
+- [x] Présentation CLI et serveur Web autoritaire + SSE
+- [x] Présentation graphique aboutie (Arène 3D Three.js + repli 2.5D)
+- [x] Fonctionnalités avancées du Président (Révolution, Ta-Gueule, échanges Président/Vice/Troufion)

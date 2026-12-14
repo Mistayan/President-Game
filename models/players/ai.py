@@ -50,7 +50,7 @@ class AI(Player):
         """
 
         self.counter = Counter([card.number for card in self.hand])  # actualize counter
-        if getattr(self.game.game_rules, "use_revolution", False):
+        if self.game and getattr(self.game.game_rules, "use_revolution", False):
             self.got_revolution_in_hand = len(self.all_of_combo(4)) > 0
         play = None
         if n_cards_to_play == 0:  # No previous player, choose n_cards
@@ -58,11 +58,11 @@ class AI(Player):
             self.__logger.info("I'm the first to play")
             n_cards_to_play = self.ask_n_cards_to_play()
         # must play and can play at least one 'combo' of n_cards_to_play
-        if action == "play" and len(self.all_of_combo(n_cards_to_play)):
+        if action == "play" and self.max_combo >= n_cards_to_play:
             self.__logger.debug("Estimating my hand : %s\tAgainst : %s", self.hand, self.game.pile)
             play = self.__calc_best_card(n_cards_to_play)
         elif action == "give":
-            play = self.__calc_best_card(n_cards_to_play, split=True)  # allow to split pairs if required
+            play = self.__calc_best_card(n_cards_to_play, split=True, action="give")  # allow to split pairs if required
         if not play:
             self.__logger.info("I'm folding")
             self.fold_counter += 1
@@ -86,14 +86,15 @@ class AI(Player):
     def calc_revolution_interest(self) -> float:
         """ Closer To 0 means you got mainly low-power cards.
         Revolution might be considered, since values are reversed"""
-        if not self.game.game_rules.use_revolution:
+        if not self.game or not getattr(self.game.game_rules, "use_revolution", False):
             return 0
         self.got_revolution_in_hand = True
         counter = Counter([card.number for card in self.hand])
+        values = getattr(self.game.game_rules, "values", self.game.game_rules.VALUES)
         total = 0
         for number, count in self.counter.items():
-            total += count / (self.game.game_rules.VALUES.index(number) + 1)
-        mean = total / len(counter)
+            total += count / (values.index(number) + 1)
+        mean = total / len(counter) if counter else 0
         self.__logger.debug("interest over playing revolution : %f:.3f", mean)
         return mean
 
@@ -104,14 +105,16 @@ class AI(Player):
         total_power = 0
         total_possible_cards = 0
         total_combo_pairs = 0
+        values = getattr(self.game.game_rules, "values", self.game.game_rules.VALUES)
         for number, count in self.counter.items():
             if count == combo or combo > 1 and (split and count == combo - 1):
-                total_power += self.game.game_rules.VALUES.index(number)
+                total_power += values.index(number)
                 total_possible_cards += count
                 total_combo_pairs += 1
         if total_possible_cards:
-            result = total_power / (self.game.revolution + 1) \
-                if self.game.name == "PresidentGame" else total_power
+            is_rev = bool(getattr(self.game, "revolution", False))
+            result = total_power / (is_rev + 1) \
+                if getattr(self.game, "game_name", None) == "PresidentGame" else total_power
             result /= (total_combo_pairs + 1)
             result *= total_possible_cards
             result /= len(self.counter)
@@ -130,27 +133,28 @@ class AI(Player):
 
     def __calc_best_card(self, nb_cards, split=False, action='play', rec_level=1):
         """ Estimate best card to be played """
-        if self.game.check_if_played_last(self):
+        if action != 'give' and self.game.check_if_played_last(self):
             self.__logger.info("played last, not raising myself")
             return 'F'
-        _local_counter = self.counter.items()
-        if self.got_revolution_in_hand:
-            _local_counter = reversed(_local_counter)
+        _local_counter = list(self.counter.items())
+        if action != 'give' and self.got_revolution_in_hand:
+            _local_counter = list(reversed(_local_counter))
         card = None
         for card, qty in _local_counter:
             # the card can be played no matter of the pile if first to play
             # OR if value OK according to game_pointer's pile and rules
-            if self.game.card_can_be_played(card):
+            if action == 'give' or self.game.card_can_be_played(card):
                 if qty == nb_cards:
                     self.__logger.debug("my interest goes to %s no splits", card)
                     break
                 # otherwise, play a card from a split combo.
-                if split or action == 'give' and {qty - 1, qty - 2} == nb_cards:
+                if (split and qty >= nb_cards) or (action == 'give' and qty >= nb_cards):
                     self.__logger.debug("my interest goes to %s *** splits ***", card)
                     break
             card = None
         if card:
             self.__logger.info("Trying: %s", repr(card))
-        return card or \
+        return card or (
             rec_level and self.__calc_best_card(nb_cards, split=not split,
-                                                rec_level=rec_level - 1)
+                                                action=action, rec_level=rec_level - 1)
+        )

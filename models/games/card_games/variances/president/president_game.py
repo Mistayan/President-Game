@@ -9,7 +9,7 @@ import logging
 from typing import Final
 
 from models.games.card_games import Card, CardGame
-from rules import PresidentRules
+from rules import CardGameRules, PresidentRules
 from .president_rankings import PresidentRank
 
 
@@ -22,21 +22,26 @@ class PresidentGame(CardGame):
                                             save=save)
 
         self._logger.debug("instantiating PresidentGame")
-        self.game_rules = PresidentRules(nb_players + nb_ai)  # Add variances rules to rules-sets
-        if self.game_rules.min_players < nb_players + nb_ai > self.game_rules.max_players:
+        total_players = nb_players + nb_ai
+        self.game_rules = PresidentRules(total_players)  # Add variances rules to rules-sets
+        if not (self.game_rules.min_players <= total_players <= self.game_rules.max_players):
             raise ValueError("Invalid Total Number of Players to create PresidentGame.")
         self._logger: Final = logging.getLogger(__class__.__name__)
 
         super().set_game_name(__class__.__name__)  # Override CardGame assignation
         self._revolution = False  # on first game, always False
+        self._exchanges_done = False
 
     def _initialize_game(self):
         """ PresidentGame's inits on top of CardGame's (reset most values, distribute) """
-        super()._initialize_game()
         if self.game_rules.new_game_reset_revolution:
             self._revolution = False
+            self.game_rules.values = list(CardGameRules.VALUES)
+        self._exchanges_done = False
+        super()._initialize_game()
         if self._winners:
             self.do_exchanges()
+            self._exchanges_done = True
 
     def do_exchanges(self) -> None:
         """ On start of a new game, after the previous one,
@@ -71,14 +76,23 @@ class PresidentGame(CardGame):
         adv = player.rank.advantage
         card = None
         if adv < 0:  # Give best card if negative advantage
-            card = player.hand[-1]
+            card = max(player.hand, key=self.card_power)
             if player.rank.rank_name == "Troufion":
                 self.next_player_index = self._get_player_index(player)
         if adv > 0:  # Otherwise choose card to give
-            result = player.choose_cards_to_give()
-            if result:
-                card = result[0]
-                player.add_to_hand(card)
+            if player.is_human and self.status != self.OFFLINE:
+                player.is_action_required = True
+                self._wait_player_action(player)
+                if player.plays:
+                    card = player.plays.pop(0)
+                    player.add_to_hand(card)
+                else:
+                    card = player.hand[0]
+            else:
+                result = player.choose_cards_to_give()
+                if result:
+                    card = result[0]
+                    player.add_to_hand(card)
         return card
 
     @property
@@ -89,18 +103,17 @@ class PresidentGame(CardGame):
     @property
     def skip_next_player_rule_apply(self):
         """
-        This rule apply if current player's play matches
-         cards on the pile and rule is True.
+        This rule applies if current player's play matches
+         cards on top of the pile just beneath it and rule is True.
         :return: True if rule applies.
         """
-        if not self.game_rules.use_ta_gueule or len(self.pile) <= self.required_cards:
+        req = self.required_cards
+        if not self.game_rules.use_ta_gueule or req <= 0 or len(self.pile) < req * 2:
             return False
-        pile_comp = self.pile[(self.required_cards * 2)::-1]
-        game, player = pile_comp[:self.required_cards], pile_comp[self.required_cards:]
-        self._logger.debug("ta_gueule check : %s plays: %s... comparing to %s",
-                           self.players[self.next_player_index], player, game)
-        return [game[i] == player[i]
-                for i in range(self.required_cards)].count(True) == self.required_cards
+        prev_play = self.pile[-(req * 2):-req]
+        last_play = self.pile[-req:]
+        self._logger.debug("ta_gueule check : comparing %s to %s", last_play, prev_play)
+        return all(prev_play[i].number == last_play[i].number for i in range(req))
 
     def set_revolution(self):
         """ VARIANCE OF THE GAME RULES
@@ -114,7 +127,10 @@ class PresidentGame(CardGame):
         """
         if not self.game_rules.use_revolution:
             return
-        self._revolution, self.game_rules.VALUES = not self._revolution, self.game_rules.VALUES[::-1]
+        self._revolution = not self._revolution
+        self.game_rules.values = self.game_rules.values[::-1]
+        for player in self.players:
+            player.sort_hand(self.game_rules.values)
 
         self.send_all("#" * 50)
         self.send_all(" ".join(["#" * 15, "!!! REVOLUTION !!!", "#" * 15]))
@@ -137,8 +153,10 @@ class PresidentGame(CardGame):
 
     def card_can_be_played(self, card):
         """ Returns True if the card can be played according to pile and rules """
-        return len(self.pile) == 0 or card <= self.pile[-1] and self._revolution \
-            or super().card_can_be_played(card)  # resolve by importance
+        return super().card_can_be_played(card)
+
+    def _validate_combo_play(self, cards: list[Card]) -> bool:
+        return bool(cards) and len({c.number for c in cards}) == 1 and super()._validate_combo_play(cards)
 
     def _do_play(self, index, player, cards) -> bool:
         """
@@ -150,30 +168,32 @@ class PresidentGame(CardGame):
         - Has no effect if the player is the last standing.
         :returns: True if play is a success, false on any error encountered
         """
-        if cards and 1 < len(cards) == [cards[i - 1] == cards[i] for i in
-                                        range(1, len(cards))].count(True):
+        if not cards:
             return False
-        super()._do_play(index, player, cards)
-        len(cards) == 4 and self.set_revolution()  # if PresidentRules.USE_REVOLUTION
+        if len({c.number for c in cards}) != 1:
+            return False
+        if self.required_cards and len(cards) != self.required_cards:
+            return False
+        if not super()._do_play(index, player, cards):
+            return False
+        if len(cards) == 4:
+            self.set_revolution()  # if PresidentRules.use_revolution
         if self.skip_next_player_rule_apply:
-            for _, p in self._next_player:
-                if not p:
-                    break  # Nothing happens
-                self.send_all(''.join(["#" * 20, f"applying TG to {p}", "#" * 20]))
-                p.set_played()
-                break
+            _, next_p = self._next_player
+            if next_p and next_p is not player:
+                self.send_all(''.join(["#" * 20, f"applying TG to {next_p}", "#" * 20]))
+                next_p.set_played()
 
         return True  # If nothing has been raised so far, all went good
 
     def _run_loop(self) -> None:
         """
-        In PresidentGame, if there are winners from a previous game, players  must exchange cards
-        :param override:
-        :param override_test:
+        In PresidentGame, if there are winners from a previous game, players must exchange cards
         :return:
         """
-        if self._run and self._winners:
+        if self._run and self._winners and not self._exchanges_done:
             self.do_exchanges()  # Do exchanges
+            self._exchanges_done = True
         super()._run_loop()
 
     def _check_card(self, card, num, color):

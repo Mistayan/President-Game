@@ -5,61 +5,81 @@ Project: President-Game
 IDE: PyCharm
 Creation-date: 11/20/22
 """
+import argparse
 import logging
-import platform
-from multiprocessing import Pool
-from subprocess import Popen
 
 import coloredlogs
 
-from conf import VENV_PATH, ROOT_LOGGER
-from models import GameFinder
+from conf import ROOT_LOGGER
 from models import PresidentGame
+from models.games.web_server import create_app
+from models.utils import GameFinder
 
 
-def run_background(game):
-    with Pool(processes=1, ) as pool:
-        ROOT_LOGGER.info("starting %s", game.__qualname__)
-        pool.apply_async(game().run_server())  # Game will find port to run on its own
+def pick_port(preferred: int = 5001) -> int:
+    finder = GameFinder(target="127.0.0.1", range=range(preferred, preferred + 20))
+    if finder.availabilities:
+        return finder.availabilities[0][1]
+    return preferred
 
 
-def run_with_gunicorn(game, port):
-    print("running with gunicorn")
-    app = Popen(f"{VENV_PATH} gunicorn --bind 0.0.0.0:{port} wsgi:{game}".split())
-    app.communicate()
-
-
-def run_with_waitress(game, port):
-    print("running with waitress")
-    print(VENV_PATH)
+def serve_web(
+    host: str = "0.0.0.0",
+    port: int | None = None,
+    ai_delay_ms: int = 650,
+    save_games: bool = False,
+    threads: int = 64,
+):
+    chosen_port = port or pick_port(5001)
+    worker_threads = max(8, int(threads))
+    app = create_app(ai_delay_ms=ai_delay_ms, save_games=save_games)
+    ROOT_LOGGER.info("Starting Card Arena Web Server at http://localhost:%s", chosen_port)
+    print(f"Card Arena running at http://localhost:{chosen_port}", flush=True)
     try:
-        app = Popen(f"{VENV_PATH} waitress-serve"
-                    f" --host 0.0.0.0 --port {port} --call models:{game}"
-                    "".split())
-        app.communicate()
-    except PermissionError:
-        print("Requires admin rights...")
-        raise
+        from waitress import serve
+
+        serve(
+            app,
+            host=host,
+            port=chosen_port,
+            threads=worker_threads,
+            channel_timeout=120,
+        )
+    except ImportError:
+        app.run(host=host, port=chosen_port, threaded=True)
+    finally:
+        app.room_manager.shutdown()
 
 
-def auto_run(game):
-    system = platform.system()
-    try:
-        ROOT_LOGGER.info("Scanning for port to run to...")
-        _, port = GameFinder(target="localhost").availabilities[0]
-        try:
-            if system == "Windows":
-                run_with_waitress(game, port)
-            elif system in ("POSIX", "LINUX", "Linux", "Darwin"):
-                run_with_gunicorn(game, port)
-        except Exception:
-            print("Failed to run properly, switching to base methods")
-            run_background(game)
-    except KeyboardInterrupt as e:
-        print("Server Shutting down...")
-        ROOT_LOGGER.critical(e)
+def main():
+    parser = argparse.ArgumentParser(description="Run Card Arena Multiplayer Server")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--ai-delay-ms", type=int, default=650)
+    parser.add_argument("--threads", type=int, default=64)
+    parser.add_argument("--save-games", action="store_true")
+    parser.add_argument(
+        "--legacy-president",
+        action="store_true",
+        help="Run the legacy CLI-paired Flask PresidentGame server",
+    )
+    args = parser.parse_args()
 
-
-if __name__ == '__main__':
     coloredlogs.install(level=logging.INFO)
-    auto_run(PresidentGame)
+    try:
+        if args.legacy_president:
+            PresidentGame().run_server()
+        else:
+            serve_web(
+                host=args.host,
+                port=args.port,
+                ai_delay_ms=args.ai_delay_ms,
+                save_games=args.save_games,
+                threads=args.threads,
+            )
+    except KeyboardInterrupt:
+        print("Server shutting down...")
+
+
+if __name__ == "__main__":
+    main()

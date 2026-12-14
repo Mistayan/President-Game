@@ -132,8 +132,12 @@ class TestPresidentGame(unittest.TestCase):
         # Ensure a card from outside the game cannot be played. (YOU WOULD NOT KNOW !!)
         self.assertRaises(CheaterDetected, game._do_play, 0, player, player.hand)
         player2 = game.players[1]
-        # Ensure a player with cards from the game can play them all
-        self.assertTrue(game._do_play(1, player2, player2.hand))
+        # Playing an entire mixed-rank hand at once must be rejected
+        self.assertFalse(game._do_play(1, player2, player2.hand))
+        # Playing valid same-rank card(s) from the game must succeed
+        target_rank = player2.hand[0].number
+        same_rank = [c for c in player2.hand if c.number == target_rank]
+        self.assertTrue(game._do_play(1, player2, same_rank))
 
     def test_next_player(self):
         """ test if next player is the one expected """

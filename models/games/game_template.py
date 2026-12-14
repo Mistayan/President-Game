@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from abc import abstractmethod, ABC
-from threading import Thread  # required for Background server task
+from threading import RLock, Thread  # required for Background server task
 from typing import Any, Union, Optional
 
 from flask import request, make_response, Response
@@ -23,6 +23,17 @@ from models.utils import SerializableObject
 from rules import GameRules
 from .Errors import CheaterDetected
 from .apis.server_template import Server
+
+
+def _validate_player_name(name: Any) -> str:
+    if not isinstance(name, str):
+        raise ValueError("Player name must be a string")
+    cleaned = name.strip()
+    if not cleaned or len(cleaned) > 32:
+        raise ValueError("Player name must be 1-32 characters")
+    if any(ord(ch) < 32 or ch in ("/", "\\") for ch in cleaned):
+        raise ValueError("Player name contains invalid characters")
+    return cleaned
 
 
 class Game(Server, SerializableObject, ABC):
@@ -44,6 +55,8 @@ class Game(Server, SerializableObject, ABC):
         self.plays: list[list] = []
         self._turn = 0
         self._run = False
+        self._lock = RLock()
+        self._host_name: Optional[str] = None
         self.__db: Optional[Database] = None
         self.__game_daemon: Optional[Thread] = None
         self.__save = save
@@ -82,6 +95,19 @@ class Game(Server, SerializableObject, ABC):
         if self.__save and not self.__db:
             self.__db = Database(self.game_name or __class__.__name__)
 
+    def _register_unique_auto(self, factory):
+        """Instantiate and register an auto-named player without name collisions."""
+        candidate = factory()
+        for _ in range(5):
+            if not self.get_player(candidate):
+                return self.register(candidate)
+            candidate = factory()
+        base_name = candidate.name
+        suffix = 2
+        while self.get_player(f"{base_name} #{suffix}"):
+            suffix += 1
+        return self.register(factory(name=f"{base_name} #{suffix}"))
+
     def __register_players(self, number_of_players, number_of_ai, *players_names):
         """ Every game need to register players before they are able to play"""
         self._logger.info("registering base players")
@@ -90,8 +116,8 @@ class Game(Server, SerializableObject, ABC):
                 self.register(Human(name=str(name)))
                 number_of_players -= 1
             if number_of_players > 0:  # Anonymous Players, random generation
-                [self.register(Human()) for _ in range(number_of_players)]
-        [self.register(AI()) for _ in range(number_of_ai)]  # AI Players
+                [self._register_unique_auto(Human) for _ in range(number_of_players)]
+        [self._register_unique_auto(AI) for _ in range(number_of_ai)]  # AI Players
 
     def __plays_to_unicode_safe(self):
         """ if there are uni unsafe strings,"""
@@ -125,18 +151,40 @@ class Game(Server, SerializableObject, ABC):
         if not isinstance(player, (AI, Human, str)):
             raise ValueError(f"{player} is not a playable character")
 
-        if self.get_player(player) and player.is_human and token == player.token:
-            player = self.get_player(player)
-        elif self.get_disconnected(player) and self._run:
-            player = self.reconnect_player(player)
-        elif self.get_spectator(player) and not self._run:
-            player = self.join_game(player)
-        elif player:
-            player = self.register_new_player(player)
-        else:
-            self.add_player_to_list(player)
-        player.set_game(self)
-        return player
+        with self._lock:
+            if isinstance(player, str):
+                player = _validate_player_name(player)
+            existing = self.get_player(player)
+            if existing:
+                if existing.is_human and existing.verify_token(token):
+                    existing.set_game(self)
+                    return existing
+                raise PermissionError("Player already registered")
+
+            disconnected = self.get_disconnected(player)
+            if disconnected:
+                if disconnected.is_human and disconnected.verify_token(token):
+                    reconnected = self.reconnect_player(disconnected)
+                    reconnected.set_game(self)
+                    return reconnected
+                raise PermissionError("Invalid reconnection token")
+
+            spectator = self.get_spectator(player)
+            if spectator:
+                if spectator.is_human and spectator.verify_token(token):
+                    if not self._run and len(self.players) < self.game_rules.max_players:
+                        joined = self.join_game(spectator)
+                        self.add_player_to_list(joined)
+                        joined.set_game(self)
+                        return joined
+                    return spectator
+                raise PermissionError("Player already registered as spectator")
+
+            registered = self.register_new_player(player)
+            if registered.is_human and self._host_name is None:
+                self._host_name = registered.name
+            registered.set_game(self)
+            return registered
 
     def reconnect_player(self, player):
         """ Handles player reconnection to the game """
@@ -160,14 +208,13 @@ class Game(Server, SerializableObject, ABC):
             if player.is_human:
                 player.renew_token()
             self.add_player_to_list(player)
-            self.__game_log.info("%s has registered for the game %s", player,
-                                 ' ' + str(player.token) if player.is_human else '')
+            self.__game_log.info("%s has registered for the game", player)
 
         return player
 
     def add_player_to_list(self, player):
         """ Adds player to either spectators or players list """
-        if self._run:
+        if self._run or len(self.players) >= self.game_rules.max_players:
             self._logger.debug("Adding spectator %s", player)
             self.spectators.append(player) if player not in self.spectators else None
         else:
@@ -178,14 +225,23 @@ class Game(Server, SerializableObject, ABC):
         """ Every game needs to register players before they are able to play"""
         if not isinstance(player, (Human, str)):
             raise ValueError("Unclear player type Not Allowed.")
-        for i, p in enumerate(self.players):
-            if p == player:
-                player = self.players.pop(i)
-                self.__game_log.info(f"{player} left the game...")
-                if self._run:  # save player ONLY if game is running.
-                    self.disconnected_players.append(player)
-                    self.__game_log.info("See you soon")
-                return
+        with self._lock:
+            for i, p in enumerate(self.players):
+                if p == player:
+                    removed = self.players.pop(i)
+                    self.__game_log.info(f"{removed} left the game...")
+                    if self._run:  # save player ONLY if game is running.
+                        self.disconnected_players.append(removed)
+                        self.__game_log.info("See you soon")
+                    elif self._host_name == removed.name:
+                        next_human = next((pl for pl in self.players if pl.is_human), None)
+                        self._host_name = next_human.name if next_human else None
+                    return
+            for i, s in enumerate(self.spectators):
+                if s == player:
+                    removed = self.spectators.pop(i)
+                    self.__game_log.info(f"Spectator {removed} left the game...")
+                    return
 
     def winners(self) -> list[dict[str, Any]]:
         """ Generate winners ladder, appends losers starting from the last one"""
@@ -264,34 +320,35 @@ class Game(Server, SerializableObject, ABC):
         def register(player) -> Response:
             """ route to register to a game server """
             self.__game_log.debug("Registering %s", player)
-            if not self.get_player(player) or \
-                    (self.get_disconnected(player) and player.token == request.headers.get("token")):
-                # If previously disconnected, log back in
-                player: Human = self.register(player, request.headers.get("token"))
-                if player.is_human:
-                    player.set_game(self)
-                    return make_response('OK', 200, {'Connected': '"Registered to the game"', 'token': player.token})
-
+            try:
+                registered: Human = self.register(player, request.headers.get("token"))
+            except PermissionError:
+                return make_response('Nope', 401, {'ConnectError': '"Could not register to the game"'})
+            except ValueError as exc:
+                return make_response(str(exc), 400, {'ConnectError': '"Invalid player name"'})
+            if registered.is_human:
+                registered.set_game(self)
+                return make_response('OK', 200, {'Connected': '"Registered to the game"', 'token': registered.token})
             return make_response('Nope', 401, {'ConnectError': '"Could not register to the game"'})
 
         @self.route(f"/{Disconnect.request['message']}/{Disconnect.REQUIRED}", methods=Disconnect.methods)
         def unregister(player: str) -> Response:
             """ route to exit a game server """
-            player: Human = self.get_player(player) or self.get_spectator(player)
-            self.__game_log.debug("Disconnecting %s", player)
-            if player and player.is_human and request.headers["Content-Type"].find("json"):
-                self.__game_log.debug("Is human")
-                datas = json.loads(request.data)["headers"]
-                if player.token == datas.get("token"):
-                    self.__game_log.debug("Token OK")
-                    self.unregister(player)
-                    return make_response('OK', 200, {'Disconnected': '"Disconnected from game"'})
-                else:
-                    self.__game_log.debug("Token not OK")
+            with self._lock:
+                found: Human = self.get_player(player) or self.get_spectator(player)
+                self.__game_log.debug("Disconnecting %s", player)
+                if not found or not found.is_human:
                     return make_response('Nope', 401, {'ConnectError': '"Could not Disconnect from game"'})
-            else:
-                self.__game_log.critical("%s Not human", player)
-            return make_response('Nope', 401, {'ConnectError': '"Could not Disconnect from game"'})
+                token = request.headers.get("token")
+                if not token and request.data:
+                    payload = request.get_json(silent=True)
+                    if isinstance(payload, dict):
+                        hdrs = payload.get("headers")
+                        token = (hdrs.get("token") if isinstance(hdrs, dict) else None) or payload.get("token")
+                if found.verify_token(token):
+                    self.unregister(found)
+                    return make_response('OK', 200, {'Disconnected': '"Disconnected from game"'})
+                return make_response('Nope', 401, {'ConnectError': '"Could not Disconnect from game"'})
 
         @self.route(f"/{Update.request['message']}/{Update.REQUIRED}", methods=Update.methods)
         def update(player: str) -> Response:
@@ -299,31 +356,30 @@ class Game(Server, SerializableObject, ABC):
             Send back Game_Server status.
             Also, if player is given, and player's token is valid, send back player's state
             """
-            json_response: dict = {}
-            json_response.setdefault("game", self.game_infos)
-            status, player_json = self.get_player_infos(player, request.headers.get("token"))
-            json_response.setdefault("player", player_json)
-            self._logger.debug("Sending %d => %s", status, json_response)
-            return make_response(json_response, status)
+            with self._lock:
+                json_response: dict = {"game": self.game_infos}
+                status, player_json = self.get_player_infos(player, request.headers.get("token"))
+                json_response["player"] = player_json
+                self._logger.debug("Sending %d => %s", status, json_response)
+                return make_response(json_response, status)
 
         @self.route(f"/{Start.request['message']}/{Start.REQUIRED}", methods=Start.methods)
-        async def start_from_player(player) -> Response:
-            """ route to register to a game server """
-            # assert request.headers["Content-Type"] == "application/json"
-            p: Human = self.get_player(player)
-            self._logger.debug("Starting game from %s", player)
-            assert hasattr(request.headers, "get")
-            self._logger.debug("token %s VS %s", request.headers.get("token"), p.token)
-            if not p or p.name != player or not p.is_human or p.token != request.headers.get("token"):
-                self._logger.warning("Player %s not allowed to start the game", player)
-                self._logger.debug("token %s VS %s", request.headers.get("token"), p.token)
-                return make_response("Not allowed", 403)
-            if not self._run:
+        def start_from_player(player) -> Response:
+            """ route to start a game on server """
+            with self._lock:
+                p: Human = self.get_player(player)
+                self._logger.debug("Starting game from %s", player)
+                token = request.headers.get("token")
+                if not p or p.name != player or not p.is_human or not p.verify_token(token):
+                    self._logger.warning("Player %s not allowed to start the game", player)
+                    return make_response("Not allowed", 403)
+                if self._run:
+                    return make_response("Cannot start another game. Server busy.", 409)
+                if not (self.game_rules.min_players <= len(self.players) <= self.game_rules.max_players):
+                    return make_response("Invalid player count to start game.", 400)
                 self.status = self.GAME_RUNNING
                 self.__start_server_mode()  # True to override local_cli prompts
                 return make_response("SERVER_RUNNING", 200)
-            # Find a way for server or no server to play the same way
-            return make_response("Cannot start another game. Server busy.")
 
         @self.route(f"/{GameUpdate.request['message']}/{GameUpdate.REQUIRED}", methods=GameUpdate.methods)
         def update_game(player: str) -> Response:
@@ -331,15 +387,24 @@ class Game(Server, SerializableObject, ABC):
             Update and Send back Game_Server status. Game must not be running
             Also, if player is given, and player's token is valid, send back player's state
             """
-            if self.status == self.GAME_RUNNING:
-                status = 403
-            else:
-                status, player_json = self.get_player_infos(player, request.headers.get("token"))
-                if status == 200:
-                    _json = json.loads(request.data)
-                    # extract gameRules object from serialized json
-                    self._update_game_rules(_json.get('request', dict()).get('content', dict()))
-            return make_response("OK", status)
+            with self._lock:
+                if self._run or self.status == self.GAME_RUNNING:
+                    return make_response("Game already running", 409)
+                status, _ = self.get_player_infos(player, request.headers.get("token"))
+                if status != 200:
+                    return make_response("Not allowed", status)
+                payload = request.get_json(silent=True)
+                if not isinstance(payload, dict):
+                    return make_response("Invalid JSON payload", 400)
+                req_obj = payload.get("request")
+                content = req_obj.get("content") if isinstance(req_obj, dict) else payload.get("content")
+                if not isinstance(content, dict):
+                    return make_response("Invalid rules payload", 400)
+                try:
+                    self._update_game_rules(content)
+                except (ValueError, TypeError) as exc:
+                    return make_response(str(exc), 400)
+                return make_response("OK", 200)
 
     ########################################################################
 
@@ -417,8 +482,11 @@ class Game(Server, SerializableObject, ABC):
         return {
             "game": self.game_name,
             "running": self._run,
+            "status": self.status,
+            "host": self._host_name,
             "turn": self._turn,
             "players": [(p.name, len(p.hand)) for p in self.players],
+            "spectators": [p.name for p in self.spectators],
             "disconnected": [[p.name, len(p.hand)] for p in self.disconnected_players],
             "winners": [[p.name, turn, [card and card]] for p, turn, card in self._winners],
             "losers": [[p.name, turn, [card and card]] for p, turn, card in self.losers],
@@ -426,10 +494,10 @@ class Game(Server, SerializableObject, ABC):
         }
 
     @property
-    def game_infos(self) -> (str, int, dict):
+    def game_infos(self) -> dict:
         """
         Collects information on the game.
-        :return: "MSG", status_code, game_as_json
+        :return: game_as_json
         """
         self._logger.debug("requested game info %s", self.to_json())
         return self.to_json()
@@ -441,20 +509,17 @@ class Game(Server, SerializableObject, ABC):
         :param token: the token to verify the player's identity
         :return: status_code, player_as_json
         """
-        player = self.get_player(pname) or self.get_disconnected(pname)
+        player = self.get_player(pname) or self.get_disconnected(pname) or self.get_spectator(pname)
         player_data = {}
         if not player or not player.is_human:
             code = 404
-        elif player:
-            if player.token != token:  # utils.xor(data, token)
-                code = 403
-            else:
-                code = 200
-                player_data = player.to_json()  # utils.xor(data, token)
-                self._logger.debug(player_data)
-                player.messages = []  # messages has been sent, clear
+        elif not player.verify_token(token):
+            code = 403
         else:
-            code = 500
+            code = 200
+            player_data = player.to_json()
+            self._logger.debug(player_data)
+            player.messages = []  # messages has been sent, clear
         return code, player_data
 
     def __start_server_mode(self) -> None:

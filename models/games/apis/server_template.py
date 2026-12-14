@@ -12,7 +12,7 @@ import string
 from abc import ABC, abstractmethod
 from typing import Final
 
-from flask import Flask
+from flask import Flask, has_app_context
 
 import conf
 from conf import ROOT_LOGGER
@@ -59,7 +59,8 @@ class Server(Flask, Communicant, ABC):
             'sqlite:///' + os.path.join(conf.BASEDIR, self.name))
 
         self._init_server(import_name)
-        self.app_context().push()
+        if not has_app_context():
+            self.app_context().push()
         self._logger.debug("instantiated Server (requires run)")
 
     @abstractmethod

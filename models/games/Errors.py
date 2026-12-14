@@ -11,7 +11,7 @@ from typing import Final
 CRITICAL: Final = "".join(["\n", "!" * 25, "\n"])
 
 
-class CheaterDetected(BaseException):
+class CheaterDetected(Exception):
     """
     Exception Raised if a player is caught cheating
     """
@@ -21,10 +21,9 @@ class CheaterDetected(BaseException):
         logger = logging.getLogger(__name__)
         logger.setLevel(logging.CRITICAL)
         logger.critical("".join([CRITICAL, str(e), CRITICAL]))
-        raise self
 
 
-class PlayerNotFound(BaseException):
+class PlayerNotFound(Exception):
     """
     Exception Raised if a player is not found amongst active players
     """
@@ -34,4 +33,3 @@ class PlayerNotFound(BaseException):
         logger = logging.getLogger(__name__)
         logger.setLevel(logging.CRITICAL)
         logger.critical("".join([CRITICAL, f"Player Not Found : {str(e)}", CRITICAL]))
-        raise self
